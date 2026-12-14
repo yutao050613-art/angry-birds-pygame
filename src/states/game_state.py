@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import pygame
 
-from levels import LEVELS, get_level_by_id
+from levels import LEVELS, get_level_by_id, get_world_of_level
 from settings import (
     BIRD_SPECS,
     CREAM,
@@ -21,22 +21,24 @@ from settings import (
     SCREEN_WIDTH,
     SETTLE_SPEED_THRESHOLD,
     SETTLE_WAIT_SECONDS,
+    SLING_MAX_PULL,
     SLING_POS,
     UI_GREEN,
     UI_GREEN_HOVER,
-    UI_PANEL_BG,
     UI_RED,
     UNUSED_BIRD_BONUS,
     WHITE,
 )
+from src.core.background import ThemedBackground
 from src.core.physics import PhysicsWorld
+from src.core.themes import get_theme
 from src.entities.bird import Bird, BlackBird, create_bird
 from src.entities.block import Block
 from src.entities.particle import ParticleSystem
 from src.entities.pig import Pig
 from src.entities.slingshot import Slingshot
 from src.states.base_state import BaseState
-from src.ui import Button, draw_text_with_shadow
+from src.ui import Button, draw_panel, draw_progress_bar, draw_text_with_shadow
 
 if TYPE_CHECKING:
     from main import GameApp
@@ -49,6 +51,9 @@ class GameState(BaseState):
         super().__init__(app)
         self.level_id = 1
         self.level_data: dict[str, Any] = LEVELS[0]
+        self.theme_key = "plains"
+        self.theme = get_theme(self.theme_key)
+        self.background = ThemedBackground(self.theme_key, self.app.assets)
 
         self.physics: Optional[PhysicsWorld] = None
         self.slingshot = Slingshot()
@@ -105,6 +110,11 @@ class GameState(BaseState):
 
     def _load_level(self, level_id: int) -> None:
         self.level_data = get_level_by_id(level_id)
+        world = get_world_of_level(level_id)
+        self.theme_key = world["theme"]
+        self.theme = get_theme(self.theme_key)
+        self.background = ThemedBackground(self.theme_key, self.app.assets)
+
         self.paused = False
         self.score = 0
         self.shake_intensity = 0.0
@@ -168,14 +178,15 @@ class GameState(BaseState):
             self.active_bird = None
             return
         self.active_bird = self.bird_queue.pop(0)
-        self.active_bird.set_idle_pos(SLING_POS)
+        self.active_bird.set_idle_pos(SLING_POS, bob=False)
         self.slingshot.reset()
         self.turn_phase = "AIMING"
         self.settle_timer = 0.0
 
-        # Position remaining waiting birds cleanly behind slingshot
+        # Position remaining waiting birds behind slingshot with idle bobbing
+        spacing = 38 if len(self.bird_queue) >= 4 else 44
         for idx, bird in enumerate(self.bird_queue):
-            bird.set_idle_pos((148 - idx * 44, GROUND_Y - bird.radius))
+            bird.set_idle_pos((156 - idx * spacing, GROUND_Y - bird.radius), bob=True)
 
     def _launch_active_bird(self, velocity: tuple[float, float]) -> None:
         if self.active_bird is None or self.physics is None:
@@ -270,7 +281,7 @@ class GameState(BaseState):
             self._load_level(self.level_id)
         elif self.btn_pause_select.handle_click(event):
             self.app.assets.play_sound("click")
-            self.app.change_state("select")
+            self.app.change_state("select", world_id=self.level_data["world"])
 
     def update(self, dt: float) -> None:
         if self.paused or self.physics is None:
@@ -292,6 +303,11 @@ class GameState(BaseState):
             if d_angle != 0.0 or d_power != 0.0:
                 self.slingshot.adjust_keyboard(d_angle, d_power)
                 self.active_bird.set_idle_pos(self.slingshot.get_bird_draw_pos())
+
+        focus_x: Optional[float] = None
+        if self.turn_phase == "FLYING" and self.active_bird is not None and self.active_bird.body is not None:
+            focus_x = float(self.active_bird.body.position.x)
+        self.background.update(dt, focus_x=focus_x)
 
         self.physics.step(dt, substeps=PHYSICS_SUBSTEPS)
         self.birds_group.update(dt)
@@ -415,7 +431,7 @@ class GameState(BaseState):
     def draw(self, screen: pygame.Surface) -> None:
         # Render battlefield onto off-screen surface so screen shake doesn't jitter HUD
         ws = self.world_surface
-        ws.blit(self.app.assets.get_background(), (0, 0))
+        self.background.draw(ws)
 
         # Flight trails for launched birds
         for bird in self.spent_birds:
@@ -440,39 +456,82 @@ class GameState(BaseState):
 
     def _draw_hud(self, screen: pygame.Surface) -> None:
         high = self.app.save_manager.get_level_stats(self.level_id)["high_score"]
-        draw_text_with_shadow(screen, self.hud_font, self.level_data["name"], (22, 16), color=WHITE)
+        accent = self.theme["accent"]
+
+        # Top-left status card (level name, score, remaining birds & pigs)
+        hud_box = pygame.Surface((330, 96), pygame.SRCALPHA)
+        pygame.draw.rect(hud_box, (22, 26, 38, 165), hud_box.get_rect(), border_radius=14)
+        pygame.draw.rect(hud_box, (*accent, 235), hud_box.get_rect(), width=2, border_radius=14)
+        screen.blit(hud_box, (14, 12))
+
+        draw_text_with_shadow(screen, self.small_font, self.level_data["name"], (26, 18), color=WHITE)
         draw_text_with_shadow(
             screen,
-            self.hud_font,
-            f"得分：{self.score}   最高分：{high}",
-            (22, 48),
+            self.small_font,
+            f"得分：{self.score}   最高：{high}",
+            (26, 42),
             color=(255, 232, 118),
         )
 
-        # Active bird skill prompt at bottom-left
+        # Remaining birds icons + remaining pigs badge
+        bx = 26
+        for bird in self.bird_queue:
+            icon = pygame.transform.smoothscale(
+                self.app.assets.get_bird_surface(bird.bird_type, 12), (24, 24)
+            )
+            screen.blit(icon, (bx, 72))
+            bx += 26
+        if not self.bird_queue:
+            empty_txt = self.small_font.render("最后一只", True, (220, 226, 236))
+            screen.blit(empty_txt, (26, 74))
+
+        pig_icon = pygame.transform.smoothscale(
+            self.app.assets.get_pig_surface("normal", 11), (24, 24)
+        )
+        screen.blit(pig_icon, (254, 72))
+        draw_text_with_shadow(screen, self.small_font, f"×{len(self.pigs_group)}", (282, 74), color=(166, 245, 132))
+
+        # Top-center 3-star progress bar
+        thresholds = self.level_data["stars"]
+        max_star_score = max(1, thresholds[2])
+        ticks = [thresholds[0] / max_star_score, thresholds[1] / max_star_score, 1.0]
+        bar_rect = pygame.Rect(SCREEN_WIDTH // 2 - 150, 22, 300, 18)
+        draw_progress_bar(screen, bar_rect, self.score / max_star_score, ticks, accent)
+
+        # Keyboard/drag aiming angle & power readout near slingshot
+        if self.turn_phase == "AIMING" and self.slingshot.is_aiming():
+            angle_deg = int(round(self.slingshot.aim_angle_deg))
+            power_pct = int(round((self.slingshot.aim_power / SLING_MAX_PULL) * 100))
+            aim_txt = self.small_font.render(f"仰角 {angle_deg}° | 力度 {power_pct}%", True, WHITE)
+            aim_bg = pygame.Surface((aim_txt.get_width() + 18, 28), pygame.SRCALPHA)
+            pygame.draw.rect(aim_bg, (20, 24, 34, 180), aim_bg.get_rect(), border_radius=8)
+            pos_x = int(SLING_POS[0] - aim_bg.get_width() // 2)
+            pos_y = int(SLING_POS[1] - 110)
+            screen.blit(aim_bg, (pos_x, pos_y))
+            screen.blit(aim_txt, (pos_x + 9, pos_y + 4))
+
+        # Active bird skill prompt at bottom-left (exact text-measured width)
         if self.active_bird is not None:
             spec = BIRD_SPECS[self.active_bird.bird_type]
             hint = f"当前：{spec['name']} — {spec['skill_desc']} | 方向键微调 / 鼠标拖拽"
-            bar = pygame.Surface((len(hint) * 14 + 30, 32), pygame.SRCALPHA)
-            bar.fill((20, 26, 36, 165))
-            screen.blit(bar, (18, SCREEN_HEIGHT - 44))
             txt = self.small_font.render(hint, True, CREAM)
-            screen.blit(txt, (28, SCREEN_HEIGHT - 40))
+            bar = pygame.Surface((txt.get_width() + 24, 32), pygame.SRCALPHA)
+            pygame.draw.rect(bar, (20, 26, 36, 175), bar.get_rect(), border_radius=8)
+            screen.blit(bar, (18, SCREEN_HEIGHT - 44))
+            screen.blit(txt, (30, SCREEN_HEIGHT - 40))
 
         self.btn_restart.draw(screen)
         self.btn_pause.draw(screen)
 
     def _draw_pause_overlay(self, screen: pygame.Surface) -> None:
         dim = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        dim.fill((12, 16, 24, 170))
+        dim.fill((12, 16, 24, 165))
         screen.blit(dim, (0, 0))
 
-        panel = pygame.Rect(SCREEN_WIDTH // 2 - 190, 165, 380, 360)
-        pygame.draw.rect(screen, UI_PANEL_BG, panel, border_radius=18)
-        pygame.draw.rect(screen, CREAM, panel, width=3, border_radius=18)
-
+        panel = draw_panel(screen, (SCREEN_WIDTH // 2 - 195, 162, 390, 368), style="cream", accent=self.theme["accent"], radius=20)
         title_font = self.app.assets.get_font(34, bold=True)
-        draw_text_with_shadow(screen, title_font, "游戏暂停", (panel.centerx, panel.top + 44), center=True)
+        t_surf = title_font.render("游戏暂停", True, (58, 38, 22))
+        screen.blit(t_surf, t_surf.get_rect(center=(panel.centerx, panel.top + 46)))
 
         for btn in (self.btn_resume, self.btn_mute, self.btn_pause_restart, self.btn_pause_select):
             btn.draw(screen)

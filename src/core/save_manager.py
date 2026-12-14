@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from levels import TOTAL_LEVELS, get_levels_for_world
 from settings import SAVE_FILE_PATH
 
 
@@ -15,12 +16,7 @@ DEFAULT_SAVE_DATA: dict[str, Any] = {
     "bgm_volume": 0.4,
     "sfx_volume": 0.7,
     "muted": False,
-    "levels": {
-        "1": {"high_score": 0, "stars": 0},
-        "2": {"high_score": 0, "stars": 0},
-        "3": {"high_score": 0, "stars": 0},
-        "4": {"high_score": 0, "stars": 0},
-    },
+    "levels": {str(i): {"high_score": 0, "stars": 0} for i in range(1, TOTAL_LEVELS + 1)},
 }
 
 
@@ -98,6 +94,10 @@ class SaveManager:
     def is_level_unlocked(self, level_id: int) -> bool:
         return level_id <= int(self.data.get("unlocked_level", 1))
 
+    def is_world_unlocked(self, world_id: int) -> bool:
+        first_level_id = (world_id - 1) * 3 + 1
+        return self.is_level_unlocked(first_level_id)
+
     def get_level_stats(self, level_id: int) -> dict[str, int]:
         levels = self.data.get("levels", {})
         entry = levels.get(str(level_id), {"high_score": 0, "stars": 0})
@@ -106,9 +106,17 @@ class SaveManager:
             "stars": int(entry.get("stars", 0)),
         }
 
+    def get_world_stars(self, world_id: int) -> tuple[int, int]:
+        world_levels = get_levels_for_world(world_id)
+        earned = sum(self.get_level_stats(lvl["id"])["stars"] for lvl in world_levels)
+        return earned, len(world_levels) * 3
+
     def get_total_stars(self) -> int:
         levels = self.data.get("levels", {})
         return sum(int(item.get("stars", 0)) for item in levels.values())
+
+    def get_max_stars(self) -> int:
+        return TOTAL_LEVELS * 3
 
     def record_level_win(
         self, level_id: int, score: int, stars: int, total_levels: int

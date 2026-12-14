@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 
 import pygame
 import pymunk
@@ -33,6 +34,8 @@ class Pig(pygame.sprite.Sprite):
         self.color = (128, 212, 82)
         self.destroyed = False
         self._damaged_sprite = False
+        self.blink_timer = random.uniform(2.5, 5.5)
+        self._blink_duration = 0.0
 
         mass = float(self.spec["mass"])
         moment = pymunk.moment_for_circle(mass, 0.0, float(self.radius))
@@ -47,7 +50,7 @@ class Pig(pygame.sprite.Sprite):
 
         space.add(self.body, self.shape)
 
-        self.base_image = assets.get_pig_surface(pig_type, self.radius, damaged=False)
+        self.base_image = assets.get_pig_surface(pig_type, self.radius, damaged=False, blink=False)
         self.image = self.base_image.copy()
         self.rect = self.image.get_rect(center=(int(pos[0]), int(pos[1])))
 
@@ -58,7 +61,7 @@ class Pig(pygame.sprite.Sprite):
         if not self._damaged_sprite and self.hp < self.max_hp * 0.55:
             self._damaged_sprite = True
             self.base_image = self.assets.get_pig_surface(
-                self.pig_type, self.radius, damaged=True
+                self.pig_type, self.radius, damaged=True, blink=(self._blink_duration > 0.0)
             )
         if self.hp <= 0.0:
             self.destroyed = True
@@ -71,8 +74,22 @@ class Pig(pygame.sprite.Sprite):
     def update(self, dt: float) -> None:
         if self.destroyed:
             return
+        if self._blink_duration > 0.0:
+            self._blink_duration = max(0.0, self._blink_duration - dt)
+        else:
+            self.blink_timer -= dt
+            if self.blink_timer <= 0.0:
+                self._blink_duration = 0.12
+                self.blink_timer = random.uniform(2.5, 5.5)
+
+        src = self.assets.get_pig_surface(
+            self.pig_type,
+            self.radius,
+            damaged=self._damaged_sprite,
+            blink=(self._blink_duration > 0.0),
+        )
         angle_deg = -math.degrees(self.body.angle)
-        self.image = pygame.transform.rotate(self.base_image, angle_deg)
+        self.image = pygame.transform.rotate(src, angle_deg)
         self.rect = self.image.get_rect(
             center=(int(self.body.position.x), int(self.body.position.y))
         )

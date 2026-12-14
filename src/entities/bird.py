@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 from typing import Optional
 
 import pygame
@@ -22,7 +23,8 @@ class Bird(pygame.sprite.Sprite):
         self.radius = int(self.spec["radius"])
         self.assets = assets
 
-        self.base_image = assets.get_bird_surface(bird_type, self.radius)
+        self.base_image = assets.get_bird_surface(bird_type, self.radius, blink=False)
+        self.blink_image = assets.get_bird_surface(bird_type, self.radius, blink=True)
         self.image = self.base_image.copy()
         self.rect = self.image.get_rect()
 
@@ -37,8 +39,18 @@ class Bird(pygame.sprite.Sprite):
         self.trail_points: list[tuple[int, int]] = []
         self._trail_timer = 0.0
 
-    def set_idle_pos(self, pos: tuple[float, float]) -> None:
+        # Idle breathing & blinking state
+        self.idle_time = 0.0
+        self._idle_phase = random.uniform(0.0, 2.0 * math.pi)
+        self.blink_timer = random.uniform(2.5, 5.0)
+        self._blink_duration = 0.0
+        self.anchor_pos = (0.0, 0.0)
+        self.idle_bob = False
+
+    def set_idle_pos(self, pos: tuple[float, float], bob: bool = False) -> None:
         if self.body is None:
+            self.anchor_pos = (float(pos[0]), float(pos[1]))
+            self.idle_bob = bob
             self.rect.center = (int(pos[0]), int(pos[1]))
 
     def launch(self, space: pymunk.Space, pos: tuple[float, float], velocity: tuple[float, float]) -> None:
@@ -74,6 +86,22 @@ class Bird(pygame.sprite.Sprite):
 
     def update(self, dt: float) -> None:
         if not self.launched or self.body is None:
+            self.idle_time += dt
+            if self._blink_duration > 0.0:
+                self._blink_duration = max(0.0, self._blink_duration - dt)
+            else:
+                self.blink_timer -= dt
+                if self.blink_timer <= 0.0:
+                    self._blink_duration = 0.12
+                    self.blink_timer = random.uniform(2.5, 5.0)
+            self.image = self.blink_image if self._blink_duration > 0.0 else self.base_image
+            if self.idle_bob:
+                dy = math.sin(self.idle_time * 3.0 + self._idle_phase) * 2.0
+                self.rect = self.image.get_rect(
+                    center=(int(self.anchor_pos[0]), int(self.anchor_pos[1] + dy))
+                )
+            else:
+                self.rect = self.image.get_rect(center=self.rect.center)
             return
 
         self.flight_time += dt

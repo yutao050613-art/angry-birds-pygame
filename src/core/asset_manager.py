@@ -37,6 +37,7 @@ class AssetManager:
         self.images_dir = Path(images_dir)
         self.sounds_dir = Path(sounds_dir)
         self._image_cache: dict[tuple, pygame.Surface] = {}
+        self._themed_bg_cache: dict[str, object] = {}
         self._sound_cache: dict[str, Optional[pygame.mixer.Sound]] = {}
         self._font_cache: dict[tuple[int, bool], pygame.font.Font] = {}
         self.audio_available = False
@@ -116,77 +117,44 @@ class AssetManager:
         except (pygame.error, OSError, ValueError):
             return None
 
-    def get_background(self) -> pygame.Surface:
-        key = ("background", SCREEN_WIDTH, SCREEN_HEIGHT)
+    def get_themed_background(self, theme_key: str = "plains"):
+        if theme_key not in self._themed_bg_cache:
+            from src.core.background import ThemedBackground
+            self._themed_bg_cache[theme_key] = ThemedBackground(theme_key, self)
+        return self._themed_bg_cache[theme_key]
+
+    def get_background(self, theme_key: str = "plains") -> pygame.Surface:
+        key = ("background", theme_key, SCREEN_WIDTH, SCREEN_HEIGHT)
         if key in self._image_cache:
             return self._image_cache[key]
 
-        ext = self._load_external_image("background.png", (SCREEN_WIDTH, SCREEN_HEIGHT))
-        if ext is not None:
-            self._image_cache[key] = ext
-            return ext
+        if theme_key == "plains":
+            ext = self._load_external_image("background.png", (SCREEN_WIDTH, SCREEN_HEIGHT))
+            if ext is not None:
+                self._image_cache[key] = ext
+                return ext
 
+        from src.core.background import ThemedBackground
+        bg = ThemedBackground(theme_key, self)
         surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-        # Sky vertical gradient
-        for y in range(GROUND_Y):
-            t = y / max(1, GROUND_Y)
-            r = int(SKY_TOP[0] + (SKY_BOTTOM[0] - SKY_TOP[0]) * t)
-            g = int(SKY_TOP[1] + (SKY_BOTTOM[1] - SKY_TOP[1]) * t)
-            b = int(SKY_TOP[2] + (SKY_BOTTOM[2] - SKY_TOP[2]) * t)
-            pygame.draw.line(surf, (r, g, b), (0, y), (SCREEN_WIDTH, y))
-
-        # Distant rolling hills
-        hill_points_far = [
-            (0, GROUND_Y),
-            (0, 505),
-            (180, 465),
-            (390, 515),
-            (640, 445),
-            (920, 495),
-            (1140, 455),
-            (1280, 485),
-            (1280, GROUND_Y),
-        ]
-        pygame.draw.polygon(surf, (158, 214, 168), hill_points_far)
-
-        hill_points_near = [
-            (0, GROUND_Y),
-            (0, 555),
-            (220, 530),
-            (480, 565),
-            (760, 520),
-            (1030, 558),
-            (1280, 535),
-            (1280, GROUND_Y),
-        ]
-        pygame.draw.polygon(surf, (124, 194, 118), hill_points_near)
-
-        # Fluffy clouds
-        for cx, cy, scale in [(190, 115, 1.0), (540, 85, 0.85), (960, 130, 1.15), (1160, 75, 0.7)]:
-            for ox, oy, rad in [(-32, 8, 24), (0, -6, 32), (34, 6, 25), (0, 14, 24)]:
-                pygame.draw.circle(
-                    surf,
-                    (250, 253, 255),
-                    (int(cx + ox * scale), int(cy + oy * scale)),
-                    int(rad * scale),
-                )
-
-        # Ground soil & grass
-        pygame.draw.rect(surf, GROUND_SOIL, (0, GROUND_Y, SCREEN_WIDTH, SCREEN_HEIGHT - GROUND_Y))
-        pygame.draw.rect(surf, GROUND_GRASS, (0, GROUND_Y, SCREEN_WIDTH, 22))
-        pygame.draw.rect(surf, GROUND_GRASS_DARK, (0, GROUND_Y + 18, SCREEN_WIDTH, 6))
-        for gx in range(0, SCREEN_WIDTH, 48):
-            pygame.draw.circle(surf, GROUND_GRASS, (gx + 16, GROUND_Y + 2), 10)
-
+        bg.draw(surf)
         self._image_cache[key] = surf
         return surf
 
-    def get_bird_surface(self, bird_type: str, radius: int) -> pygame.Surface:
-        key = ("bird", bird_type, radius)
+    @staticmethod
+    def _shade_color(color: tuple[int, int, int], delta: int) -> tuple[int, int, int]:
+        return (
+            max(0, min(255, color[0] + delta)),
+            max(0, min(255, color[1] + delta)),
+            max(0, min(255, color[2] + delta)),
+        )
+
+    def get_bird_surface(self, bird_type: str, radius: int, blink: bool = False) -> pygame.Surface:
+        key = ("bird", bird_type, radius, blink)
         if key in self._image_cache:
             return self._image_cache[key]
 
-        size = (radius * 2 + 10, radius * 2 + 10)
+        size = (radius * 2 + 12, radius * 2 + 12)
         ext = self._load_external_image(f"bird_{bird_type}.png", size)
         if ext is not None:
             self._image_cache[key] = ext
@@ -196,49 +164,73 @@ class AssetManager:
         cx, cy = size[0] // 2, size[1] // 2
         spec = BIRD_SPECS.get(bird_type, BIRD_SPECS["red"])
         base_color = spec["color"]
+        dark_col = self._shade_color(base_color, -45)
+        light_col = self._shade_color(base_color, 36)
 
         if bird_type == "yellow":
-            # Triangular speedy silhouette
+            # Triangular speedy silhouette with shading & specular highlight
             pts = [(cx + radius + 2, cy + 4), (cx - radius + 2, cy + radius - 2), (cx - radius + 2, cy - radius + 2), (cx + 2, cy - radius + 1)]
-            pygame.draw.polygon(surf, base_color, pts)
-            pygame.draw.polygon(surf, (40, 32, 16), pts, 2)
-            # Belly
-            pygame.draw.ellipse(surf, (250, 234, 155), (cx - 8, cy + 2, 20, 12))
-            # Crest
-            pygame.draw.polygon(surf, (45, 40, 30), [(cx - 4, cy - radius + 2), (cx - 12, cy - radius - 3), (cx + 2, cy - radius - 1)])
+            pygame.draw.polygon(surf, dark_col, pts)
+            inner_pts = [(cx + radius - 1, cy + 3), (cx - radius + 4, cy + radius - 4), (cx - radius + 4, cy - radius + 4), (cx + 1, cy - radius + 3)]
+            pygame.draw.polygon(surf, base_color, inner_pts)
+            pygame.draw.polygon(surf, light_col, [(cx - 4, cy - radius + 5), (cx - radius + 6, cy - radius + 6), (cx - radius + 6, cy - 2), (cx + 2, cy - 5)])
+            pygame.draw.ellipse(surf, (252, 238, 165), (cx - 9, cy + 3, 20, 11))
+            pygame.draw.polygon(surf, (38, 30, 18), pts, 2)
+            pygame.draw.polygon(surf, (45, 40, 30), [(cx - 4, cy - radius + 2), (cx - 12, cy - radius - 4), (cx + 2, cy - radius - 1)])
         elif bird_type == "black":
-            # Round bomb body + fuse
+            # Round bomb body + gradient + fuse
             pygame.draw.line(surf, (95, 70, 48), (cx, cy - radius + 2), (cx + 4, cy - radius - 5), 3)
-            pygame.draw.circle(surf, (255, 165, 40), (cx + 5, cy - radius - 5), 4)
-            pygame.draw.circle(surf, base_color, (cx, cy), radius)
-            pygame.draw.circle(surf, (20, 20, 24), (cx, cy), radius, 2)
-            pygame.draw.circle(surf, (105, 108, 118), (cx, cy + 6), int(radius * 0.55))
+            pygame.draw.circle(surf, (255, 195, 65), (cx + 5, cy - radius - 5), 5)
+            pygame.draw.circle(surf, (255, 115, 35), (cx + 5, cy - radius - 5), 3)
+            pygame.draw.circle(surf, dark_col, (cx, cy), radius)
+            pygame.draw.circle(surf, base_color, (cx - 1, cy - 1), radius - 2)
+            pygame.draw.circle(surf, light_col, (cx - 4, cy - 4), int(radius * 0.65))
+            pygame.draw.circle(surf, (112, 116, 128), (cx, cy + 6), int(radius * 0.52))
+            pygame.draw.ellipse(surf, (150, 156, 170), (cx - 10, cy - radius + 4, 14, 7))
+            pygame.draw.circle(surf, (18, 18, 22), (cx, cy), radius, 2)
         else:
-            # Red bird round body + crest + tail
+            # Red bird round body + radial shading + crest + tail
             pygame.draw.polygon(surf, (32, 28, 30), [(cx - radius + 2, cy), (cx - radius - 5, cy - 5), (cx - radius - 4, cy + 4)])
-            pygame.draw.circle(surf, base_color, (cx, cy), radius)
-            pygame.draw.circle(surf, (125, 22, 22), (cx, cy), radius, 2)
-            pygame.draw.ellipse(surf, (242, 212, 185), (cx - 9, cy + 3, 20, 13))
+            pygame.draw.circle(surf, dark_col, (cx, cy), radius)
+            pygame.draw.circle(surf, base_color, (cx - 1, cy - 1), radius - 2)
+            pygame.draw.circle(surf, light_col, (cx - 4, cy - 5), int(radius * 0.62))
+            pygame.draw.ellipse(surf, (246, 222, 196), (cx - 9, cy + 3, 20, 13))
+            pygame.draw.ellipse(surf, (255, 168, 168), (cx - 10, cy - radius + 5, 12, 6))
             pygame.draw.ellipse(surf, base_color, (cx - 4, cy - radius - 4, 10, 8))
+            pygame.draw.circle(surf, (92, 16, 16), (cx, cy), radius, 2)
 
         # Eyes + angry eyebrows + beak
-        pygame.draw.circle(surf, (255, 255, 255), (cx + 4, cy - 3), 5)
-        pygame.draw.circle(surf, (255, 255, 255), (cx + 12, cy - 3), 5)
-        pygame.draw.circle(surf, (20, 20, 24), (cx + 5, cy - 3), 2)
-        pygame.draw.circle(surf, (20, 20, 24), (cx + 13, cy - 3), 2)
+        if blink:
+            pygame.draw.line(surf, (25, 20, 20), (cx + 1, cy - 3), (cx + 8, cy - 2), 2)
+            pygame.draw.line(surf, (25, 20, 20), (cx + 10, cy - 2), (cx + 16, cy - 3), 2)
+        else:
+            pygame.draw.circle(surf, (255, 255, 255), (cx + 4, cy - 3), 5)
+            pygame.draw.circle(surf, (255, 255, 255), (cx + 12, cy - 3), 5)
+            pygame.draw.circle(surf, (20, 20, 24), (cx + 5, cy - 3), 2)
+            pygame.draw.circle(surf, (20, 20, 24), (cx + 13, cy - 3), 2)
+            pygame.draw.circle(surf, (255, 255, 255), (cx + 6, cy - 4), 1)
+            pygame.draw.circle(surf, (255, 255, 255), (cx + 14, cy - 4), 1)
         pygame.draw.line(surf, (25, 20, 20), (cx - 1, cy - 10), (cx + 8, cy - 6), 3)
         pygame.draw.line(surf, (25, 20, 20), (cx + 16, cy - 10), (cx + 8, cy - 6), 3)
         pygame.draw.polygon(
             surf,
-            (245, 168, 35),
+            (248, 174, 38),
             [(cx + 8, cy + 1), (cx + 21, cy + 5), (cx + 8, cy + 9)],
+        )
+        pygame.draw.polygon(
+            surf,
+            (168, 96, 12),
+            [(cx + 8, cy + 1), (cx + 21, cy + 5), (cx + 8, cy + 9)],
+            1,
         )
 
         self._image_cache[key] = surf
         return surf
 
-    def get_pig_surface(self, pig_type: str, radius: int, damaged: bool = False) -> pygame.Surface:
-        key = ("pig", pig_type, radius, damaged)
+    def get_pig_surface(
+        self, pig_type: str, radius: int, damaged: bool = False, blink: bool = False
+    ) -> pygame.Surface:
+        key = ("pig", pig_type, radius, damaged, blink)
         if key in self._image_cache:
             return self._image_cache[key]
 
@@ -253,29 +245,39 @@ class AssetManager:
         cx, cy = size[0] // 2, size[1] // 2 + 2
 
         # Ears
-        pygame.draw.circle(surf, (112, 198, 72), (cx - radius + 5, cy - radius + 7), 6)
-        pygame.draw.circle(surf, (112, 198, 72), (cx + radius - 5, cy - radius + 7), 6)
+        pygame.draw.circle(surf, (108, 194, 68), (cx - radius + 5, cy - radius + 7), 6)
+        pygame.draw.circle(surf, (62, 128, 38), (cx - radius + 5, cy - radius + 7), 6, 1)
+        pygame.draw.circle(surf, (108, 194, 68), (cx + radius - 5, cy - radius + 7), 6)
+        pygame.draw.circle(surf, (62, 128, 38), (cx + radius - 5, cy - radius + 7), 6, 1)
 
-        # Body
-        pygame.draw.circle(surf, (118, 208, 76), (cx, cy), radius)
-        pygame.draw.circle(surf, (62, 128, 38), (cx, cy), radius, 2)
+        # Gradient body + top-left highlight
+        pygame.draw.circle(surf, (94, 176, 56), (cx, cy), radius)
+        pygame.draw.circle(surf, (122, 212, 78), (cx - 1, cy - 1), radius - 2)
+        pygame.draw.circle(surf, (148, 230, 102), (cx - 4, cy - 4), int(radius * 0.62))
+        pygame.draw.ellipse(surf, (186, 245, 148), (cx - 10, cy - radius + 5, 14, 6))
+        pygame.draw.circle(surf, (56, 118, 34), (cx, cy), radius, 2)
 
         # Eyes
         for ex in (cx - 8, cx + 8):
-            pygame.draw.circle(surf, (255, 255, 255), (ex, cy - 4), 5)
-            pygame.draw.circle(surf, (20, 24, 20), (ex, cy - 4), 2)
+            if blink:
+                pygame.draw.line(surf, (38, 72, 24), (ex - 4, cy - 3), (ex + 4, cy - 3), 2)
+            else:
+                pygame.draw.circle(surf, (255, 255, 255), (ex, cy - 4), 5)
+                pygame.draw.circle(surf, (20, 24, 20), (ex, cy - 4), 2)
+                pygame.draw.circle(surf, (255, 255, 255), (ex + 1, cy - 5), 1)
             if damaged:
-                pygame.draw.line(surf, (90, 40, 110), (ex - 5, cy + 2), (ex + 5, cy + 2), 2)
+                pygame.draw.line(surf, (105, 44, 118), (ex - 5, cy + 2), (ex + 5, cy + 2), 2)
 
         # Snout
-        pygame.draw.ellipse(surf, (158, 232, 108), (cx - 8, cy - 1, 16, 12))
+        pygame.draw.ellipse(surf, (164, 236, 116), (cx - 8, cy - 1, 16, 12))
         pygame.draw.ellipse(surf, (62, 128, 38), (cx - 8, cy - 1, 16, 12), 1)
         pygame.draw.circle(surf, (42, 86, 26), (cx - 3, cy + 5), 2)
         pygame.draw.circle(surf, (42, 86, 26), (cx + 3, cy + 5), 2)
 
         # Accessories by pig type
         if pig_type == "helmet":
-            pygame.draw.arc(surf, (175, 185, 195), (cx - radius, cy - radius - 2, radius * 2, radius + 4), 0.1, math.pi - 0.1, 6)
+            pygame.draw.arc(surf, (192, 204, 216), (cx - radius, cy - radius - 2, radius * 2, radius + 4), 0.1, math.pi - 0.1, 7)
+            pygame.draw.arc(surf, (118, 128, 140), (cx - radius, cy - radius - 2, radius * 2, radius + 4), 0.1, math.pi - 0.1, 2)
         elif pig_type == "king":
             crown = [
                 (cx - 13, cy - radius + 4),
@@ -286,11 +288,11 @@ class AssetManager:
                 (cx + 10, cy - radius - 7),
                 (cx + 13, cy - radius + 4),
             ]
-            pygame.draw.polygon(surf, (255, 210, 45), crown)
+            pygame.draw.polygon(surf, (255, 214, 52), crown)
             pygame.draw.polygon(surf, (175, 125, 15), crown, 2)
+            pygame.draw.circle(surf, (220, 46, 56), (cx, cy - radius + 1), 2)
 
         if damaged:
-            # Band-aid / bruise mark
             pygame.draw.line(surf, (120, 48, 92), (cx - 11, cy - 11), (cx - 5, cy - 7), 2)
 
         self._image_cache[key] = surf
@@ -314,26 +316,48 @@ class AssetManager:
         base_color = spec["color"]
         border_color = spec["border"]
 
-        pygame.draw.rect(surf, base_color, (0, 0, width, height), border_radius=3)
+        # Vertical gradient fill
+        top_col = self._shade_color(base_color, 22)
+        bot_col = self._shade_color(base_color, -22)
+        inner = pygame.Surface((width, height), pygame.SRCALPHA)
+        for y in range(height):
+            t = y / max(1, height - 1)
+            col = (
+                int(top_col[0] + (bot_col[0] - top_col[0]) * t),
+                int(top_col[1] + (bot_col[1] - top_col[1]) * t),
+                int(top_col[2] + (bot_col[2] - top_col[2]) * t),
+            )
+            pygame.draw.line(inner, col, (0, y), (width, y))
+        mask = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, width, height), border_radius=3)
+        inner.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surf.blit(inner, (0, 0))
+
+        # Top/left highlight bevel + bottom/right shadow bevel
+        hi = self._shade_color(base_color, 44)
+        sh = self._shade_color(base_color, -38)
+        pygame.draw.line(surf, hi, (2, 2), (width - 3, 2), 2)
+        pygame.draw.line(surf, hi, (2, 2), (2, height - 3), 2)
+        pygame.draw.line(surf, sh, (2, height - 3), (width - 3, height - 3), 2)
+        pygame.draw.line(surf, sh, (width - 3, 2), (width - 3, height - 3), 2)
+
         if material == "wood":
-            # Wood grain stripes
-            grain = (156, 98, 42)
+            grain = (146, 90, 36)
             if width >= height:
-                for gy in range(5, height - 3, 7):
-                    pygame.draw.line(surf, grain, (4, gy), (width - 4, gy), 1)
+                for gy in range(6, height - 4, 7):
+                    pygame.draw.line(surf, grain, (5, gy), (width - 5, gy), 1)
             else:
-                for gx in range(5, width - 3, 7):
-                    pygame.draw.line(surf, grain, (gx, 4), (gx, height - 4), 1)
+                for gx in range(6, width - 4, 7):
+                    pygame.draw.line(surf, grain, (gx, 5), (gx, height - 5), 1)
         elif material == "ice":
-            # Glossy diagonal sheen
-            pygame.draw.line(surf, (225, 248, 255), (4, 4), (min(width - 4, 24), min(height - 4, 24)), 2)
-            pygame.draw.rect(surf, (205, 242, 255), (2, 2, width - 4, height - 4), 1, border_radius=2)
+            pygame.draw.line(surf, (235, 252, 255), (5, 5), (min(width - 5, 26), min(height - 5, 26)), 2)
+            pygame.draw.line(surf, (220, 246, 255), (12, 4), (min(width - 4, 30), min(height - 4, 22)), 1)
+            pygame.draw.rect(surf, (205, 242, 255), (3, 3, width - 6, height - 6), 1, border_radius=2)
         elif material == "stone":
-            # Stone bevel and speckles
-            pygame.draw.rect(surf, (166, 172, 180), (2, 2, width - 4, 3))
-            for sx in range(8, width - 4, 14):
-                for sy in range(8, height - 4, 14):
-                    pygame.draw.circle(surf, (108, 112, 120), (sx, sy), 2)
+            for sx in range(9, width - 5, 14):
+                for sy in range(9, height - 5, 14):
+                    pygame.draw.circle(surf, (104, 108, 116), (sx, sy), 2)
+                    pygame.draw.circle(surf, (166, 172, 182), (sx - 1, sy - 1), 1)
 
         pygame.draw.rect(surf, border_color, (0, 0, width, height), 2, border_radius=3)
 
